@@ -463,6 +463,11 @@ impl AppleMusicDownloader {
         Ok(songs)
     }
 
+    /// Returns the default HTTP headers configured for Apple Music requests.
+    pub fn headers(&self) -> &reqwest::header::HeaderMap {
+        &self.headers
+    }
+
     pub fn client(&self) -> &reqwest::Client {
         &self.client
     }
@@ -501,6 +506,18 @@ mod tests {
             .unwrap();
 
         assert_eq!(decryption_key.len(), 32);
+    }
+
+    #[test]
+    fn headers_returns_configured_headers() {
+        let downloader = AppleMusicDownloader::new("token", "us", "en-US", "jwt-session");
+
+        let headers = downloader.headers();
+
+        assert_eq!(
+            headers.get(reqwest::header::AUTHORIZATION).and_then(|v| v.to_str().ok()),
+            Some("Bearer jwt-session")
+        );
     }
 
     #[test]
