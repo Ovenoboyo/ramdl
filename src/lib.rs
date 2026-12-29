@@ -37,20 +37,18 @@ pub struct AppleMusicDownloader {
     language: String,
     headers: reqwest::header::HeaderMap,
     client: reqwest::Client,
-    device: widevine::Device,
+    device: Option<widevine::Device>,
 }
 
 impl Default for AppleMusicDownloader {
     fn default() -> Self {
-        let device =
-            widevine::Device::read_wvd(include_bytes!("../device/device.wvd") as &[u8]).unwrap();
         AppleMusicDownloader {
             media_user_token: "".to_string(),
             store_front: "us".to_string(),
             language: "en-US".to_string(),
             headers: reqwest::header::HeaderMap::new(),
             client: reqwest::Client::new(),
-            device,
+            device: None,
         }
     }
 }
@@ -331,13 +329,35 @@ impl AppleMusicDownloader {
         Ok(response)
     }
 
-    /// Gets the decryptioin key.
+    /// Configures the Widevine L3 device from raw `.wvd` file bytes.
+    pub fn set_widevine_device(&mut self, wvd_bytes: &[u8]) -> Result<()> {
+        let device = widevine::Device::read_wvd(wvd_bytes)
+            .map_err(|err| Error::Decrypt(format!("Failed to parse Widevine device: {err}")))?;
+        self.device = Some(device);
+        Ok(())
+    }
+
+    /// Removes any configured Widevine device.
+    pub fn clear_widevine_device(&mut self) {
+        self.device = None;
+    }
+
+    /// Returns `true` when a Widevine device has been configured.
+    pub fn has_widevine_device(&self) -> bool {
+        self.device.is_some()
+    }
+
+    /// Gets the decryption key.
     pub async fn get_decryption_key(
         &self,
         stream_info: &StreamInfo,
         track_id: &str,
     ) -> Result<String> {
-        let cdm = widevine::Cdm::new(self.device.clone());
+        let device = self
+            .device
+            .as_ref()
+            .ok_or_else(|| Error::Decrypt("No Widevine device (.wvd) configured".to_string()))?;
+        let cdm = widevine::Cdm::new(device.clone());
         let decryption_key = decrypter::get_decrypt_key(&cdm, &stream_info.pssh, track_id, self)
             .await?;
         Ok(decryption_key)
@@ -481,5 +501,36 @@ mod tests {
             .unwrap();
 
         assert_eq!(decryption_key.len(), 32);
+    }
+
+    #[test]
+    fn default_has_no_widevine_device() {
+        let downloader = AppleMusicDownloader::default();
+
+        assert!(!downloader.has_widevine_device());
+    }
+
+    #[test]
+    fn set_invalid_widevine_device_returns_decrypt_error() {
+        let mut downloader = AppleMusicDownloader::default();
+
+        let result = downloader.set_widevine_device(b"invalid wvd bytes");
+
+        assert!(matches!(result, Err(Error::Decrypt(_))));
+        assert!(!downloader.has_widevine_device());
+    }
+
+    #[tokio::test]
+    async fn get_decryption_key_without_device_returns_error() {
+        let downloader = AppleMusicDownloader::default();
+        let stream_info = StreamInfo {
+            stream_url: "https://example.com/stream.m3u8".to_string(),
+            pssh: "data:text/plain;base64,AAAA".to_string(),
+            codec: String::new(),
+        };
+
+        let result = downloader.get_decryption_key(&stream_info, "123").await;
+
+        assert!(matches!(result, Err(Error::Decrypt(_))));
     }
 }
